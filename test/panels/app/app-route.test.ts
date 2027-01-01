@@ -1,18 +1,21 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  hasVisited,
   readAppRoute,
+  rememberPage,
   restoreAppRoute,
-  routeToRestore,
   sanitizeAppRoute,
 } from "../../../src/panels/app/app-route";
 
 const INGRESS = "/api/hassio_ingress/token/";
 
+const route = (path: string, query = "", hash = "") => ({ path, query, hash });
+
 describe("sanitizeAppRoute", () => {
   it("keeps a page of the app", () => {
     expect(
-      sanitizeAppRoute({ path: "/cameras/front%20door", hash: "#/logs" })
-    ).toEqual({ path: "/cameras/front%20door", hash: "#/logs" });
+      sanitizeAppRoute(route("/cameras/front%20door", "zoom=1", "#/logs"))
+    ).toEqual(route("/cameras/front%20door", "zoom=1", "#/logs"));
   });
 
   it.each([
@@ -24,35 +27,35 @@ describe("sanitizeAppRoute", () => {
     "/a%2Fb",
     "/a%5cb",
   ])("drops %s, which could lead elsewhere", (value) => {
-    expect(sanitizeAppRoute({ path: value, hash: `#${value}` })).toEqual({
-      path: "",
-      hash: "",
-    });
+    expect(sanitizeAppRoute(route(value, "a=1", `#${value}`))).toEqual(
+      route("")
+    );
   });
 
   it("drops the query inside a hash, as apps act on it", () => {
-    expect(sanitizeAppRoute({ path: "/", hash: "#/logs?id=1" })).toEqual({
-      path: "",
-      hash: "#/logs",
-    });
+    expect(sanitizeAppRoute(route("/", "", "#/logs?id=1"))).toEqual(
+      route("", "", "#/logs")
+    );
   });
 });
 
 describe("readAppRoute", () => {
-  const location = { pathname: `${INGRESS}review`, hash: "#front" };
+  const location = {
+    pathname: `${INGRESS}review`,
+    search: "?camera=front",
+    hash: "#top",
+  };
 
-  it("keeps the path of an app known to route on it", () => {
-    expect(readAppRoute(location, INGRESS, true)).toEqual({
-      path: "/review",
-      hash: "#front",
-    });
+  it("keeps path and query of an app known to route on them", () => {
+    expect(readAppRoute(location, INGRESS, true)).toEqual(
+      route("/review", "camera=front", "#top")
+    );
   });
 
   it("only keeps the hash of any other app", () => {
-    expect(readAppRoute(location, INGRESS, false)).toEqual({
-      path: "",
-      hash: "#front",
-    });
+    expect(readAppRoute(location, INGRESS, false)).toEqual(
+      route("", "", "#top")
+    );
   });
 
   it.each([`${INGRESS}/`, `${INGRESS}index.html`])(
@@ -65,7 +68,7 @@ describe("readAppRoute", () => {
   it("reads a page the app put below its own slash", () => {
     expect(
       readAppRoute(
-        { pathname: `${INGRESS}/review`, hash: "" },
+        { pathname: `${INGRESS}/review`, search: "", hash: "" },
         `${INGRESS}/`,
         true
       )?.path
@@ -74,27 +77,73 @@ describe("readAppRoute", () => {
 
   it("ignores a page outside the app", () => {
     expect(
-      readAppRoute({ pathname: "/config", hash: "" }, INGRESS, true)
+      readAppRoute({ pathname: "/config", search: "", hash: "" }, INGRESS, true)
     ).toBeUndefined();
   });
 });
 
-describe("routeToRestore", () => {
-  const state = { appRoute: { addon: "one", path: "/review" } };
+describe("visited pages", () => {
+  const stored = new Map<string, string>();
 
-  it("takes the path the history entry remembers for this app", () => {
-    expect(routeToRestore(state, "one", "#front")).toEqual({
-      path: "/review",
-      hash: "#front",
+  beforeEach(() => {
+    stored.clear();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
     });
   });
 
-  it.each([null, {}, state])(
-    "has no path without its own history entry: %o",
-    (saved) => {
-      expect(routeToRestore(saved, "two", "").path).toBe("");
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("only knows the exact pages this user saw in this app", () => {
+    rememberPage("ann", "one", route("/review", "camera=front"));
+
+    expect(
+      hasVisited("ann", "one", route("/review", "camera=front", "#any"))
+    ).toBe(true);
+    expect(hasVisited("ann", "one", route("/review"))).toBe(false);
+    expect(
+      hasVisited("ann", "one", route("/review", "camera=front&restart=1"))
+    ).toBe(false);
+    expect(hasVisited("bob", "one", route("/review", "camera=front"))).toBe(
+      false
+    );
+    expect(hasVisited("ann", "two", route("/review", "camera=front"))).toBe(
+      false
+    );
+  });
+
+  it("keeps the 100 most recent pages", () => {
+    for (let i = 0; i < 100; i++) {
+      rememberPage("ann", "one", route(`/${i}`));
     }
-  );
+    // Seen again, so it's no longer the oldest
+    rememberPage("ann", "one", route("/0"));
+    rememberPage("ann", "one", route("/new"));
+
+    expect(hasVisited("ann", "one", route("/0"))).toBe(true);
+    expect(hasVisited("ann", "one", route("/new"))).toBe(true);
+    expect(hasVisited("ann", "one", route("/1"))).toBe(false);
+  });
+
+  it("does not record the start page", () => {
+    rememberPage("ann", "one", route(""));
+
+    expect([...stored]).toEqual([]);
+  });
+
+  it("knows no page when storage is blocked", () => {
+    const blocked = () => {
+      throw new Error("SecurityError");
+    };
+    vi.stubGlobal("localStorage", { getItem: blocked, setItem: blocked });
+
+    rememberPage("ann", "one", route("/review"));
+
+    expect(hasVisited("ann", "one", route("/review"))).toBe(false);
+  });
 });
 
 describe("restoreAppRoute", () => {
@@ -118,34 +167,43 @@ describe("restoreAppRoute", () => {
     [{ current: "/", position: 1 }, null],
   ])("tells the app's router with state %o", (state, expected) => {
     const app = appWindow(state);
-    restoreAppRoute(app as unknown as Window, INGRESS, {
-      path: "/review",
-      hash: "",
-    });
+    restoreAppRoute(app as unknown as Window, INGRESS, route("/review"));
     expect(app.dispatchEvent.mock.calls[0][0].state).toEqual(expected);
   });
 
   it("takes the app's own router to the page", () => {
     const app = appWindow();
-    restoreAppRoute(app as unknown as Window, INGRESS, {
-      path: "/review",
-      hash: "#/logs",
-    });
+    restoreAppRoute(
+      app as unknown as Window,
+      INGRESS,
+      route("/review", "camera=front", "#/logs")
+    );
     expect(app.history.replaceState).toHaveBeenCalledWith(
       null,
       "",
-      `${INGRESS}review`
+      `${INGRESS}review?camera=front`
     );
     expect(app.dispatchEvent).toHaveBeenCalledOnce();
     expect(app.location.replace).toHaveBeenCalledWith(`${INGRESS}#/logs`);
   });
 
+  it("restores a query on the start page", () => {
+    const app = appWindow();
+    restoreAppRoute(app as unknown as Window, INGRESS, route("", "tab=2"));
+    expect(app.history.replaceState).toHaveBeenCalledWith(
+      null,
+      "",
+      `${INGRESS}?tab=2`
+    );
+  });
+
   it("never leaves the app's folder", () => {
     const app = appWindow();
-    restoreAppRoute(app as unknown as Window, INGRESS, {
-      path: "/../../api/restart",
-      hash: "#/../x",
-    });
+    restoreAppRoute(
+      app as unknown as Window,
+      INGRESS,
+      route("/../../api/restart", "", "#/../x")
+    );
     expect(app.history.replaceState).not.toHaveBeenCalled();
     expect(app.location.replace).not.toHaveBeenCalled();
   });
