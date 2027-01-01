@@ -11,13 +11,11 @@ import { consume } from "../../common/decorators/consume";
 import { consumeLocalize } from "../../common/decorators/consume-context-entry";
 import { fireEvent } from "../../common/dom/fire_event";
 import { mainWindow } from "../../common/dom/get_main_window";
+import { navigate, replaceCurrentUrl } from "../../common/navigate";
 import {
-  getHistoryState,
-  navigate,
-  replaceCurrentUrl,
-  updateHistoryState,
-} from "../../common/navigate";
-import { appPanelQueryParamConfig } from "../../common/url/app-panel-query-params";
+  appPageQueryParamConfig,
+  appPanelQueryParamConfig,
+} from "../../common/url/app-panel-query-params";
 import {
   decodeQueryParams,
   updateQueryString,
@@ -46,8 +44,14 @@ import {
 } from "../../dialogs/generic/show-dialog-box";
 import "../../layouts/hass-loading-screen";
 import type { HomeAssistantUI, PanelInfo, Route } from "../../types";
-import type { AppRoute, AppRouteState } from "./app-route";
-import { readAppRoute, restoreAppRoute, routeToRestore } from "./app-route";
+import type { AppRoute } from "./app-route";
+import {
+  hasVisited,
+  readAppRoute,
+  rememberPage,
+  restoreAppRoute,
+  sanitizeAppRoute,
+} from "./app-route";
 
 interface AppPanelConfig {
   addon?: string;
@@ -132,7 +136,7 @@ class HaPanelApp extends LitElement {
   // The page of the app that the address asks for, until the app has loaded
   private _routeToRestore?: AppRoute;
 
-  // The app puts paths in its address itself, so they can be restored
+  // The app puts its pages in its address itself, so they can be restored
   private _pathRouting = false;
 
   // Apps that send us messages keep Home Assistant's address themselves
@@ -284,12 +288,15 @@ class HaPanelApp extends LitElement {
       this._iframeSubscribeUpdates = false;
       this._handleSafeArea = false;
       this._appHandlesRoute = false;
-      this._routeToRestore = routeToRestore(
-        getHistoryState(),
-        addon,
-        mainWindow.location.hash
-      );
-      this._pathRouting = !!this._routeToRestore.path;
+      // What the address asks for, read before anything rewrites it
+      this._routeToRestore = {
+        path: this._computeAppRoute(this.route, this.panel.config?.addon).path,
+        query:
+          decodeQueryParams(mainWindow.location.search, appPageQueryParamConfig)
+            .app_query ?? "",
+        hash: mainWindow.location.hash,
+      };
+      this._pathRouting = false;
       // The app may have been started just before the panel opened, for
       // example from the app info page. Wait for it before asking to retry.
       this._autoRetryUntil = Date.now() + START_WAIT_TIME;
@@ -570,15 +577,20 @@ class HaPanelApp extends LitElement {
     );
     const route = this._routeToRestore;
     this._routeToRestore = undefined;
-    if (route && !this._appHandlesRoute && this._addon?.ingress_url) {
-      restoreAppRoute(appWindow, this._addon.ingress_url, route);
+    const { slug, ingress_url: ingressUrl } = this._addon!;
+    if (route && !this._appHandlesRoute && ingressUrl) {
+      const linked = sanitizeAppRoute(route);
+      this._pathRouting =
+        !!this._userId && hasVisited(this._userId, slug, linked);
+      restoreAppRoute(
+        appWindow,
+        ingressUrl,
+        // Of a page not seen before, only the hash, which stays in the frame
+        this._pathRouting ? linked : { ...linked, path: "", query: "" }
+      );
     }
-    // On the first load a longer address may be a link that the app reads
-    // itself once it has started, so it stays until the app moves
-    const { pathname } = mainWindow.location;
-    if (!route || pathname === this._appPrefixOf(pathname)) {
-      this._mirrorAppRoute();
-    }
+    // The frame may not show what the address asked for
+    this._mirrorAppRoute();
   }
 
   private _handleAppNavigation = (ev: NavigationCurrentEntryChangeEvent) => {
@@ -587,10 +599,9 @@ class HaPanelApp extends LitElement {
       return;
     }
     if (
-      !this._pathRouting &&
       ev.navigationType === "push" &&
       ev.from.url &&
-      new URL(ev.from.url).pathname !== appWindow.location.pathname
+      ev.from.url.split("#")[0] !== appWindow.location.href.split("#")[0]
     ) {
       this._pathRouting = true;
     }
@@ -620,16 +631,18 @@ class HaPanelApp extends LitElement {
     if (!route || !prefix) {
       return;
     }
-    const url = prefix + route.path + search + route.hash;
+    const query = updateQueryString(
+      search,
+      { app_query: route.query },
+      appPageQueryParamConfig
+    );
+    const url = `${prefix}${route.path}${query && `?${query}`}${route.hash}`;
+    // Written only on a change, as browsers limit how often it can be
     if (url !== pathname + search + hash) {
       replaceCurrentUrl(url);
     }
-    // What a reload restores. Written only on a change, as browsers limit how
-    // often the history can be written
-    const addon = this._addon!.slug;
-    const saved = (getHistoryState() as AppRouteState | null)?.appRoute;
-    if ((saved?.addon === addon ? saved.path : "") !== route.path) {
-      updateHistoryState({ appRoute: { addon, path: route.path } });
+    if (this._userId) {
+      rememberPage(this._userId, this._addon!.slug, route);
     }
   };
 
@@ -681,8 +694,6 @@ class HaPanelApp extends LitElement {
     switch (type) {
       case "home-assistant/navigate":
         this._appHandlesRoute = true;
-        // Only this panel writes what a reload restores
-        delete data.options?.data?.appRoute;
         navigate(data.path, data.options);
         break;
 
