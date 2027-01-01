@@ -41,6 +41,7 @@ import {
 } from "../../dialogs/generic/show-dialog-box";
 import "../../layouts/hass-loading-screen";
 import type { HomeAssistantUI, PanelInfo, Route } from "../../types";
+import { offerAppInstall } from "./app-install";
 import type { AppRoute } from "./app-route";
 import {
   loadPathRouting,
@@ -139,6 +140,9 @@ class HaPanelApp extends LitElement {
   // Apps that send us messages keep Home Assistant's address themselves
   private _appHandlesRoute = false;
 
+  // Takes back the offer to install this tab as the app
+  private _withdrawInstall?: () => void;
+
   /**
    * iFrames can subscribe to Home Assistant specific updates
    */
@@ -172,6 +176,7 @@ class HaPanelApp extends LitElement {
     super.disconnectedCallback();
     window.removeEventListener("message", this._handleIframeMessage);
     window.removeEventListener("resize", this._handleResize);
+    this._withdrawInstall?.();
     mainWindow.removeEventListener("location-changed", this._keepKioskParam);
     document.removeEventListener("visibilitychange", this._handleVisibility);
     document.removeEventListener("resume", this._handleVisibility);
@@ -282,6 +287,7 @@ class HaPanelApp extends LitElement {
       }
       this._iframeSubscribeUpdates = false;
       this._handleSafeArea = false;
+      this._withdrawInstall?.();
       this._appHandlesRoute = false;
       this._pathRouting = loadPathRouting(addon);
       this._routeToRestore = sanitizeAppRoute({
@@ -452,6 +458,12 @@ class HaPanelApp extends LitElement {
     this._sessionKeepAlive = window.setInterval(this._refreshSession, 60000);
 
     this._addon = addon;
+
+    // Only the tab that shows nothing but the app
+    if (this._kioskModeFromUrl) {
+      this._withdrawInstall?.();
+      this._withdrawInstall = offerAppInstall(addon.slug, addon.name);
+    }
   }
 
   // The keep-alive timer does not run while the device sleeps, so the session
