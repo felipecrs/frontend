@@ -1,8 +1,9 @@
 // An app's own page, shown in Home Assistant's address as
 // /app/<slug>/<path>#<hash>. Anyone can write such an address, and unlike the
-// ingress URL it can be guessed. So it is never loaded from the app's server:
-// the app loads as always, and its own router is then taken there. Queries are
-// left out, as apps act on them.
+// ingress URL it can be guessed. Its path is therefore never given to the app:
+// once in the app's frame, the next reload would send it to the app's server.
+// A path only comes back from the history entry, which the app's own navigation
+// wrote and a link can't. Queries are left out, as apps act on them.
 
 export interface AppRoute {
   /** Path below the app's ingress URL, "" or starting with a slash */
@@ -23,8 +24,8 @@ export const sanitizeAppRoute = ({ path, hash }: AppRoute): AppRoute => ({
 const appFolder = (ingressUrl: string) =>
   ingressUrl.replace(/[^/]*$/, "").replace(/\/+$/, "/");
 
-// The app's current page. The path only counts for apps known to route on it,
-// see restoreAppRoute.
+// The app's current page. The path only counts for an app that has put paths in
+// its address itself: a server-rendered one wouldn't show a restored path.
 export const readAppRoute = (
   location: Pick<Location, "pathname" | "hash">,
   ingressUrl: string,
@@ -41,17 +42,29 @@ export const readAppRoute = (
     : undefined;
 };
 
-// A path is only given to an app that has put paths in its address itself. For
-// any other app, the relative requests it sends next would reach its server
-// below a path that the link chose.
+// What a history entry of Home Assistant remembers about the app it showed
+export interface AppRouteState {
+  appRoute?: { addon: string; path: string };
+}
+
+// A link can choose the hash, which stays in the page, but not the path
+export const routeToRestore = (
+  state: AppRouteState | null | undefined,
+  addon: string,
+  hash: string
+): AppRoute => ({
+  path: state?.appRoute?.addon === addon ? state.appRoute.path : "",
+  hash,
+});
+
 export const restoreAppRoute = (
   appWindow: Window,
   ingressUrl: string,
-  { path, hash }: AppRoute,
-  pathRouting: boolean
+  route: AppRoute
 ) => {
+  const { path, hash } = sanitizeAppRoute(route);
   const { history, location } = appWindow;
-  if (path && pathRouting) {
+  if (path) {
     // The app's own history in its frame, not Home Assistant's
     // eslint-disable-next-line no-restricted-syntax
     history.replaceState(
@@ -68,23 +81,5 @@ export const restoreAppRoute = (
   if (hash) {
     // Only the hash differs, so this stays in the page and tells the app
     location.replace(location.pathname + location.search + hash);
-  }
-};
-
-const pathRoutingKey = (slug: string) => `appPathRouting-${slug}`;
-
-export const loadPathRouting = (slug: string): boolean => {
-  try {
-    return localStorage.getItem(pathRoutingKey(slug)) !== null;
-  } catch (_err: any) {
-    return false;
-  }
-};
-
-export const storePathRouting = (slug: string) => {
-  try {
-    localStorage.setItem(pathRoutingKey(slug), "1");
-  } catch (_err: any) {
-    // Blocked or full: paths are then only restored until the page is left
   }
 };
