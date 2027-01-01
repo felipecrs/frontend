@@ -47,11 +47,10 @@ import type { HomeAssistantUI, PanelInfo, Route } from "../../types";
 import { offerAppInstall } from "./app-install";
 import type { AppRoute } from "./app-route";
 import {
-  hasVisited,
+  allowedAppRoute,
   readAppRoute,
   rememberPage,
   restoreAppRoute,
-  sanitizeAppRoute,
 } from "./app-route";
 
 interface AppPanelConfig {
@@ -209,7 +208,9 @@ class HaPanelApp extends LitElement {
       ></hass-loading-screen>`;
     }
 
-    // Make sure this all is 1 template so hiding toolbar doesn't reload iframe
+    // Make sure this all is 1 template so hiding toolbar doesn't reload iframe.
+    // The app gets only the origin as referrer: the address can hold a linked
+    // page that it must not receive.
     return html`
       ${
         !this._kioskMode &&
@@ -234,6 +235,7 @@ class HaPanelApp extends LitElement {
         })}
         title=${this._addon.name}
         src=${this._addon.ingress_url!}
+        referrerpolicy="origin"
         @load=${this._checkLoaded}
         ${ref(this._iframeRef)}
       >
@@ -295,12 +297,13 @@ class HaPanelApp extends LitElement {
       this._withdrawInstall?.();
       this._appHandlesRoute = false;
       // What the address asks for, read before anything rewrites it
+      const { pathname, search, hash } = mainWindow.location;
+      const prefix = this._appPrefixOf(pathname);
       this._routeToRestore = {
-        path: this._computeAppRoute(this.route, this.panel.config?.addon).path,
+        path: prefix ? pathname.substring(prefix.length) : "",
         query:
-          decodeQueryParams(mainWindow.location.search, appPageQueryParamConfig)
-            .app_query ?? "",
-        hash: mainWindow.location.hash,
+          decodeQueryParams(search, appPageQueryParamConfig).app_query ?? "",
+        hash,
       };
       this._pathRouting = false;
       // The app may have been started just before the panel opened, for
@@ -582,7 +585,7 @@ class HaPanelApp extends LitElement {
     ) {
       return;
     }
-    // Missing in older browsers, where the address only follows page loads
+    // Missing in older browsers, where only the hash follows, on page loads
     appWindow.navigation?.addEventListener(
       "currententrychange",
       this._handleAppNavigation
@@ -591,15 +594,9 @@ class HaPanelApp extends LitElement {
     this._routeToRestore = undefined;
     const { slug, ingress_url: ingressUrl } = this._addon!;
     if (route && !this._appHandlesRoute && ingressUrl) {
-      const linked = sanitizeAppRoute(route);
-      this._pathRouting =
-        !!this._userId && hasVisited(this._userId, slug, linked);
-      restoreAppRoute(
-        appWindow,
-        ingressUrl,
-        // Of a page not seen before, only the hash, which stays in the frame
-        this._pathRouting ? linked : { ...linked, path: "", query: "" }
-      );
+      const allowed = allowedAppRoute(this._userId, slug, route);
+      this._pathRouting = !!(allowed.path || allowed.query);
+      restoreAppRoute(appWindow, ingressUrl, allowed);
     }
     // The frame may not show what the address asked for
     this._mirrorAppRoute();
@@ -617,27 +614,16 @@ class HaPanelApp extends LitElement {
     ) {
       this._pathRouting = true;
     }
-    // Later, so a message from an app handling its own route comes first
-    setTimeout(this._mirrorAppRoute);
+    // Two timers, so a message the app posts right after moving comes first
+    setTimeout(() => setTimeout(this._mirrorAppRoute));
   };
 
   // Puts the app's page in the address bar, without a history entry of its own
   private _mirrorAppRoute = () => {
-    const appWindow = this._iframeRef.value?.contentWindow;
-    if (
-      this._appHandlesRoute ||
-      this._routeToRestore ||
-      !appWindow ||
-      !this._isCurrentApp() ||
-      !this._addon!.ingress_url
-    ) {
+    if (this._appHandlesRoute || this._routeToRestore) {
       return;
     }
-    const route = readAppRoute(
-      appWindow.location,
-      this._addon!.ingress_url,
-      this._pathRouting
-    );
+    const route = this._readFrameRoute();
     const { pathname, search, hash } = mainWindow.location;
     const prefix = this._appPrefixOf(pathname);
     if (!route || !prefix) {
@@ -657,6 +643,15 @@ class HaPanelApp extends LitElement {
       rememberPage(this._userId, this._addon!.slug, route);
     }
   };
+
+  // The current app's page in the frame. A page of another origin can't be
+  // read, and the previous app's page is not below this one's ingress URL.
+  private _readFrameRoute(): AppRoute | undefined {
+    const location = this._iframeRef.value?.contentDocument?.location;
+    return location && this._isCurrentApp() && this._addon!.ingress_url
+      ? readAppRoute(location, this._addon!.ingress_url, this._pathRouting)
+      : undefined;
+  }
 
   // This app's part of Home Assistant's path, unless the path has left it
   private _appPrefixOf(pathname: string): string | undefined {
@@ -705,7 +700,8 @@ class HaPanelApp extends LitElement {
 
     switch (type) {
       case "home-assistant/navigate":
-        this._appHandlesRoute = true;
+        // The previous app's frame can still be sending messages
+        this._appHandlesRoute ||= !!this._readFrameRoute();
         navigate(data.path, data.options);
         break;
 
@@ -715,7 +711,7 @@ class HaPanelApp extends LitElement {
 
       case "home-assistant/subscribe-properties":
         this._iframeSubscribeUpdates = true;
-        this._appHandlesRoute = true;
+        this._appHandlesRoute ||= !!this._readFrameRoute();
         // An addon can opt out of the container padding and take care of the
         // safe area itself; we then forward the inset values below.
         this._handleSafeArea = !!data.handleSafeArea;

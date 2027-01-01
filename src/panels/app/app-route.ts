@@ -84,8 +84,18 @@ export const rememberPage = (userId: string, slug: string, route: AppRoute) => {
   }
 };
 
-export const hasVisited = (userId: string, slug: string, route: AppRoute) =>
-  loadPages(pagesKey(userId, slug)).includes(pageOf(route));
+// Of the page a link asks for, what the app may get: all of it once this user
+// has seen it here, otherwise only the hash, which stays in the frame
+export const allowedAppRoute = (
+  userId: string | undefined,
+  slug: string,
+  route: AppRoute
+): AppRoute => {
+  const linked = sanitizeAppRoute(route);
+  return userId && loadPages(pagesKey(userId, slug)).includes(pageOf(linked))
+    ? linked
+    : { ...linked, path: "", query: "" };
+};
 
 export const restoreAppRoute = (
   appWindow: Window,
@@ -104,8 +114,8 @@ export const restoreAppRoute = (
     );
     appWindow.dispatchEvent(
       new (appWindow as typeof window).PopStateEvent("popstate", {
-        // Vue Router keeps its page in the state, and reads the address only
-        // without one
+        // Vue Router takes the event's state as its own, and would push from
+        // the page that state names. Without one, it writes a new one.
         state: history.state?.current === undefined ? history.state : null,
       })
     );
