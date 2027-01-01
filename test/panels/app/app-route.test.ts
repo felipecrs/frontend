@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  hasVisited,
+  allowedAppRoute,
   readAppRoute,
   rememberPage,
   restoreAppRoute,
@@ -97,22 +97,23 @@ describe("visited pages", () => {
     vi.unstubAllGlobals();
   });
 
-  it("only knows the exact pages this user saw in this app", () => {
-    rememberPage("ann", "one", route("/review", "camera=front"));
+  const opens = (path: string) =>
+    allowedAppRoute("ann", "one", route(path)).path === path;
 
-    expect(
-      hasVisited("ann", "one", route("/review", "camera=front", "#any"))
-    ).toBe(true);
-    expect(hasVisited("ann", "one", route("/review"))).toBe(false);
-    expect(
-      hasVisited("ann", "one", route("/review", "camera=front&restart=1"))
-    ).toBe(false);
-    expect(hasVisited("bob", "one", route("/review", "camera=front"))).toBe(
-      false
-    );
-    expect(hasVisited("ann", "two", route("/review", "camera=front"))).toBe(
-      false
-    );
+  it("opens only the exact pages this user saw in this app", () => {
+    rememberPage("ann", "one", route("/review", "camera=front"));
+    const link = route("/review", "camera=front", "#any");
+
+    expect(allowedAppRoute("ann", "one", link)).toEqual(link);
+    for (const [user, slug, other] of [
+      ["ann", "one", route("/review", "", "#any")],
+      ["ann", "one", route("/review", "camera=front&restart=1", "#any")],
+      ["bob", "one", link],
+      ["ann", "two", link],
+      [undefined, "one", link],
+    ] as const) {
+      expect(allowedAppRoute(user, slug, other)).toEqual(route("", "", "#any"));
+    }
   });
 
   it("keeps the 100 most recent pages", () => {
@@ -123,9 +124,9 @@ describe("visited pages", () => {
     rememberPage("ann", "one", route("/0"));
     rememberPage("ann", "one", route("/new"));
 
-    expect(hasVisited("ann", "one", route("/0"))).toBe(true);
-    expect(hasVisited("ann", "one", route("/new"))).toBe(true);
-    expect(hasVisited("ann", "one", route("/1"))).toBe(false);
+    expect(opens("/0")).toBe(true);
+    expect(opens("/new")).toBe(true);
+    expect(opens("/1")).toBe(false);
   });
 
   it("does not record the start page", () => {
@@ -142,7 +143,7 @@ describe("visited pages", () => {
 
     rememberPage("ann", "one", route("/review"));
 
-    expect(hasVisited("ann", "one", route("/review"))).toBe(false);
+    expect(opens("/review")).toBe(false);
   });
 });
 
