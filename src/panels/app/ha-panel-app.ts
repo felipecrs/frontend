@@ -41,6 +41,14 @@ import {
 } from "../../dialogs/generic/show-dialog-box";
 import "../../layouts/hass-loading-screen";
 import type { HomeAssistantUI, PanelInfo, Route } from "../../types";
+import type { AppRoute } from "./app-route";
+import {
+  loadPathRouting,
+  readAppRoute,
+  restoreAppRoute,
+  sanitizeAppRoute,
+  storePathRouting,
+} from "./app-route";
 
 interface AppPanelConfig {
   addon?: string;
@@ -121,6 +129,15 @@ class HaPanelApp extends LitElement {
   private _autoRetryUntil?: number;
 
   private _iframeRef = createRef<HTMLIFrameElement>();
+
+  // The page of the app that the address asks for, until the app has loaded
+  private _routeToRestore?: AppRoute;
+
+  // The app has put paths in its address itself, so it can be given one
+  private _pathRouting = false;
+
+  // Apps that send us messages keep Home Assistant's address themselves
+  private _appHandlesRoute = false;
 
   /**
    * iFrames can subscribe to Home Assistant specific updates
@@ -265,6 +282,12 @@ class HaPanelApp extends LitElement {
       }
       this._iframeSubscribeUpdates = false;
       this._handleSafeArea = false;
+      this._appHandlesRoute = false;
+      this._pathRouting = loadPathRouting(addon);
+      this._routeToRestore = sanitizeAppRoute({
+        path: this._computeAppRoute(this.route, this.panel.config?.addon).path,
+        hash: mainWindow.location.hash,
+      });
       // The app may have been started just before the panel opened, for
       // example from the app info page. Wait for it before asking to retry.
       this._autoRetryUntil = Date.now() + START_WAIT_TIME;
@@ -498,6 +521,7 @@ class HaPanelApp extends LitElement {
     this._iframeLoaded = true;
 
     if (!is502) {
+      this._followAppRoute(iframe);
       return;
     }
 
@@ -516,6 +540,84 @@ class HaPanelApp extends LitElement {
         this._reloadIframe();
       },
     });
+  }
+
+  private _followAppRoute(iframe: HTMLIFrameElement) {
+    // A page of another origin can't be read, and after the Supervisor's 401
+    // the session refresh loads the app again
+    const text = iframe.contentDocument?.body?.textContent;
+    const appWindow = iframe.contentWindow;
+    if (text === undefined || text === "401: Unauthorized" || !appWindow) {
+      return;
+    }
+    // Missing in older browsers, where the address only follows page loads
+    appWindow.navigation?.addEventListener(
+      "currententrychange",
+      this._handleAppNavigation
+    );
+    const route = this._routeToRestore;
+    this._routeToRestore = undefined;
+    if (!route) {
+      this._mirrorAppRoute();
+    } else if (!this._appHandlesRoute && this._addon?.ingress_url) {
+      restoreAppRoute(
+        appWindow,
+        this._addon.ingress_url,
+        route,
+        this._pathRouting
+      );
+    }
+  }
+
+  private _handleAppNavigation = (ev: NavigationCurrentEntryChangeEvent) => {
+    const appWindow = this._iframeRef.value?.contentWindow;
+    if (!appWindow || !this._addon) {
+      return;
+    }
+    if (
+      !this._pathRouting &&
+      ev.navigationType === "push" &&
+      ev.from.url &&
+      new URL(ev.from.url).pathname !== appWindow.location.pathname
+    ) {
+      this._pathRouting = true;
+      storePathRouting(this._addon.slug);
+    }
+    // Later, so a message from an app handling its own route comes first
+    setTimeout(this._mirrorAppRoute);
+  };
+
+  // Puts the app's page in the address bar, without a history entry of its own
+  private _mirrorAppRoute = () => {
+    const appWindow = this._iframeRef.value?.contentWindow;
+    if (this._appHandlesRoute || !appWindow || !this._addon?.ingress_url) {
+      return;
+    }
+    const route = readAppRoute(
+      appWindow.location,
+      this._addon.ingress_url,
+      this._pathRouting
+    );
+    const { pathname, search, hash } = mainWindow.location;
+    const prefix = this._appPrefixOf(pathname);
+    if (!route || !prefix) {
+      return;
+    }
+    const url = prefix + route.path + search + route.hash;
+    if (url !== pathname + search + hash) {
+      replaceCurrentUrl(url);
+    }
+  };
+
+  // This app's part of Home Assistant's path, unless the path has left it
+  private _appPrefixOf(pathname: string): string | undefined {
+    const { prefix } = this._computeAppRoute(
+      this.route,
+      this.panel.config?.addon
+    );
+    return pathname === prefix || pathname.startsWith(`${prefix}/`)
+      ? prefix
+      : undefined;
   }
 
   private async _reloadIframe(): Promise<void> {
@@ -554,6 +656,7 @@ class HaPanelApp extends LitElement {
 
     switch (type) {
       case "home-assistant/navigate":
+        this._appHandlesRoute = true;
         navigate(data.path, data.options);
         break;
 
@@ -563,6 +666,7 @@ class HaPanelApp extends LitElement {
 
       case "home-assistant/subscribe-properties":
         this._iframeSubscribeUpdates = true;
+        this._appHandlesRoute = true;
         // An addon can opt out of the container padding and take care of the
         // safe area itself; we then forward the inset values below.
         this._handleSafeArea = !!data.handleSafeArea;
@@ -597,12 +701,8 @@ class HaPanelApp extends LitElement {
       return;
     }
     const { pathname, search, hash } = mainWindow.location;
-    const { prefix } = this._computeAppRoute(
-      this.route,
-      this.panel.config?.addon
-    );
     // Leaving for another page or app
-    if (pathname !== prefix && !pathname.startsWith(`${prefix}/`)) {
+    if (!this._appPrefixOf(pathname)) {
       return;
     }
     replaceCurrentUrl(
