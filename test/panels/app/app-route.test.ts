@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   readAppRoute,
   restoreAppRoute,
+  routeToRestore,
   sanitizeAppRoute,
 } from "../../../src/panels/app/app-route";
 
@@ -68,6 +69,24 @@ describe("readAppRoute", () => {
   });
 });
 
+describe("routeToRestore", () => {
+  const state = { appRoute: { addon: "one", path: "/review" } };
+
+  it("takes the path the history entry remembers for this app", () => {
+    expect(routeToRestore(state, "one", "#front")).toEqual({
+      path: "/review",
+      hash: "#front",
+    });
+  });
+
+  it.each([null, {}, state])(
+    "has no path without its own history entry: %o",
+    (saved) => {
+      expect(routeToRestore(saved, "two", "").path).toBe("");
+    }
+  );
+});
+
 describe("restoreAppRoute", () => {
   const appWindow = () => ({
     history: { state: null, replaceState: vi.fn() },
@@ -77,32 +96,28 @@ describe("restoreAppRoute", () => {
     PopStateEvent: Event,
   });
 
-  it("takes a routing app's own router to the page", () => {
+  it("takes the app's own router to the page", () => {
     const app = appWindow();
-    restoreAppRoute(
-      app as unknown as Window,
-      INGRESS,
-      { path: "/review", hash: "" },
-      true
-    );
+    restoreAppRoute(app as unknown as Window, INGRESS, {
+      path: "/review",
+      hash: "#/logs",
+    });
     expect(app.history.replaceState).toHaveBeenCalledWith(
       null,
       "",
       `${INGRESS}review`
     );
     expect(app.dispatchEvent).toHaveBeenCalledOnce();
-    expect(app.location.replace).not.toHaveBeenCalled();
+    expect(app.location.replace).toHaveBeenCalledWith(`${INGRESS}#/logs`);
   });
 
-  it("gives no path to an app not known to route on paths", () => {
+  it("never leaves the app's folder", () => {
     const app = appWindow();
-    restoreAppRoute(
-      app as unknown as Window,
-      INGRESS,
-      { path: "/review", hash: "#/logs" },
-      false
-    );
+    restoreAppRoute(app as unknown as Window, INGRESS, {
+      path: "/../../api/restart",
+      hash: "#/../x",
+    });
     expect(app.history.replaceState).not.toHaveBeenCalled();
-    expect(app.location.replace).toHaveBeenCalledWith(`${INGRESS}#/logs`);
+    expect(app.location.replace).not.toHaveBeenCalled();
   });
 });

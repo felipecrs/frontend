@@ -11,7 +11,12 @@ import { consume } from "../../common/decorators/consume";
 import { consumeLocalize } from "../../common/decorators/consume-context-entry";
 import { fireEvent } from "../../common/dom/fire_event";
 import { mainWindow } from "../../common/dom/get_main_window";
-import { navigate, replaceCurrentUrl } from "../../common/navigate";
+import {
+  getHistoryState,
+  navigate,
+  replaceCurrentUrl,
+  updateHistoryState,
+} from "../../common/navigate";
 import { appPanelQueryParamConfig } from "../../common/url/app-panel-query-params";
 import {
   decodeQueryParams,
@@ -42,14 +47,8 @@ import {
 import "../../layouts/hass-loading-screen";
 import type { HomeAssistantUI, PanelInfo, Route } from "../../types";
 import { offerAppInstall } from "./app-install";
-import type { AppRoute } from "./app-route";
-import {
-  loadPathRouting,
-  readAppRoute,
-  restoreAppRoute,
-  sanitizeAppRoute,
-  storePathRouting,
-} from "./app-route";
+import type { AppRoute, AppRouteState } from "./app-route";
+import { readAppRoute, restoreAppRoute, routeToRestore } from "./app-route";
 
 interface AppPanelConfig {
   addon?: string;
@@ -134,7 +133,7 @@ class HaPanelApp extends LitElement {
   // The page of the app that the address asks for, until the app has loaded
   private _routeToRestore?: AppRoute;
 
-  // The app has put paths in its address itself, so it can be given one
+  // The app puts paths in its address itself, so they can be restored
   private _pathRouting = false;
 
   // Apps that send us messages keep Home Assistant's address themselves
@@ -289,11 +288,12 @@ class HaPanelApp extends LitElement {
       this._handleSafeArea = false;
       this._withdrawInstall?.();
       this._appHandlesRoute = false;
-      this._pathRouting = loadPathRouting(addon);
-      this._routeToRestore = sanitizeAppRoute({
-        path: this._computeAppRoute(this.route, this.panel.config?.addon).path,
-        hash: mainWindow.location.hash,
-      });
+      this._routeToRestore = routeToRestore(
+        getHistoryState(),
+        addon,
+        mainWindow.location.hash
+      );
+      this._pathRouting = !!this._routeToRestore.path;
       // The app may have been started just before the panel opened, for
       // example from the app info page. Wait for it before asking to retry.
       this._autoRetryUntil = Date.now() + START_WAIT_TIME;
@@ -554,12 +554,23 @@ class HaPanelApp extends LitElement {
     });
   }
 
+  // Between switching apps and the next one's answer, the frame and its events
+  // are still the previous app's
+  private _isCurrentApp(): boolean {
+    return !!this._addon && this._addon.slug === this._getAddonSlug();
+  }
+
   private _followAppRoute(iframe: HTMLIFrameElement) {
     // A page of another origin can't be read, and after the Supervisor's 401
     // the session refresh loads the app again
     const text = iframe.contentDocument?.body?.textContent;
     const appWindow = iframe.contentWindow;
-    if (text === undefined || text === "401: Unauthorized" || !appWindow) {
+    if (
+      text === undefined ||
+      text === "401: Unauthorized" ||
+      !appWindow ||
+      !this._isCurrentApp()
+    ) {
       return;
     }
     // Missing in older browsers, where the address only follows page loads
@@ -572,18 +583,13 @@ class HaPanelApp extends LitElement {
     if (!route) {
       this._mirrorAppRoute();
     } else if (!this._appHandlesRoute && this._addon?.ingress_url) {
-      restoreAppRoute(
-        appWindow,
-        this._addon.ingress_url,
-        route,
-        this._pathRouting
-      );
+      restoreAppRoute(appWindow, this._addon.ingress_url, route);
     }
   }
 
   private _handleAppNavigation = (ev: NavigationCurrentEntryChangeEvent) => {
     const appWindow = this._iframeRef.value?.contentWindow;
-    if (!appWindow || !this._addon) {
+    if (!appWindow || !this._isCurrentApp()) {
       return;
     }
     if (
@@ -593,7 +599,6 @@ class HaPanelApp extends LitElement {
       new URL(ev.from.url).pathname !== appWindow.location.pathname
     ) {
       this._pathRouting = true;
-      storePathRouting(this._addon.slug);
     }
     // Later, so a message from an app handling its own route comes first
     setTimeout(this._mirrorAppRoute);
@@ -602,12 +607,17 @@ class HaPanelApp extends LitElement {
   // Puts the app's page in the address bar, without a history entry of its own
   private _mirrorAppRoute = () => {
     const appWindow = this._iframeRef.value?.contentWindow;
-    if (this._appHandlesRoute || !appWindow || !this._addon?.ingress_url) {
+    if (
+      this._appHandlesRoute ||
+      !appWindow ||
+      !this._isCurrentApp() ||
+      !this._addon!.ingress_url
+    ) {
       return;
     }
     const route = readAppRoute(
       appWindow.location,
-      this._addon.ingress_url,
+      this._addon!.ingress_url,
       this._pathRouting
     );
     const { pathname, search, hash } = mainWindow.location;
@@ -618,6 +628,13 @@ class HaPanelApp extends LitElement {
     const url = prefix + route.path + search + route.hash;
     if (url !== pathname + search + hash) {
       replaceCurrentUrl(url);
+    }
+    // What a reload restores. Written only on a change, as browsers limit how
+    // often the history can be written
+    const addon = this._addon!.slug;
+    const saved = (getHistoryState() as AppRouteState | null)?.appRoute;
+    if ((saved?.addon === addon ? saved.path : "") !== route.path) {
+      updateHistoryState({ appRoute: { addon, path: route.path } });
     }
   };
 
