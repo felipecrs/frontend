@@ -160,6 +160,7 @@ class HaPanelApp extends LitElement {
     window.addEventListener("message", this._handleIframeMessage);
     window.addEventListener("resize", this._handleResize);
     mainWindow.addEventListener("location-changed", this._keepKioskParam);
+    mainWindow.addEventListener("location-changed", this._mirrorAppRoute);
     document.addEventListener("visibilitychange", this._handleVisibility);
     document.addEventListener("resume", this._handleVisibility);
     // The renewal on visibilitychange fails when the OS dropped the socket
@@ -172,6 +173,7 @@ class HaPanelApp extends LitElement {
     window.removeEventListener("message", this._handleIframeMessage);
     window.removeEventListener("resize", this._handleResize);
     mainWindow.removeEventListener("location-changed", this._keepKioskParam);
+    mainWindow.removeEventListener("location-changed", this._mirrorAppRoute);
     document.removeEventListener("visibilitychange", this._handleVisibility);
     document.removeEventListener("resume", this._handleVisibility);
     this._connection?.removeEventListener("ready", this._refreshSession);
@@ -568,10 +570,14 @@ class HaPanelApp extends LitElement {
     );
     const route = this._routeToRestore;
     this._routeToRestore = undefined;
-    if (!route) {
-      this._mirrorAppRoute();
-    } else if (!this._appHandlesRoute && this._addon?.ingress_url) {
+    if (route && !this._appHandlesRoute && this._addon?.ingress_url) {
       restoreAppRoute(appWindow, this._addon.ingress_url, route);
+    }
+    // On the first load a longer address may be a link that the app reads
+    // itself once it has started, so it stays until the app moves
+    const { pathname } = mainWindow.location;
+    if (!route || pathname === this._appPrefixOf(pathname)) {
+      this._mirrorAppRoute();
     }
   }
 
@@ -597,6 +603,7 @@ class HaPanelApp extends LitElement {
     const appWindow = this._iframeRef.value?.contentWindow;
     if (
       this._appHandlesRoute ||
+      this._routeToRestore ||
       !appWindow ||
       !this._isCurrentApp() ||
       !this._addon!.ingress_url
@@ -674,6 +681,8 @@ class HaPanelApp extends LitElement {
     switch (type) {
       case "home-assistant/navigate":
         this._appHandlesRoute = true;
+        // Only this panel writes what a reload restores
+        delete data.options?.data?.appRoute;
         navigate(data.path, data.options);
         break;
 
