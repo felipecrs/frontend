@@ -141,6 +141,9 @@ class HaPanelApp extends LitElement {
   // Apps that send us messages keep Home Assistant's address themselves
   private _appHandlesRoute = false;
 
+  // The link the app's first load replaced in the address, and what is there now
+  private _replacedLink?: [link: string, written: string];
+
   /**
    * iFrames can subscribe to Home Assistant specific updates
    */
@@ -503,7 +506,13 @@ class HaPanelApp extends LitElement {
           iframe?.contentDocument?.body?.textContent === "401: Unauthorized" &&
           this._addon?.ingress_url
         ) {
-          iframe.contentWindow?.location.replace(this._addon.ingress_url);
+          // Before the first good load the address still holds the link, and
+          // navigating the frame from here would send it as the referrer
+          if (this._routeToRestore) {
+            iframe.contentWindow?.location.reload();
+          } else {
+            iframe.contentWindow?.location.replace(this._addon.ingress_url);
+          }
         }
       })
       .catch((_err: any) => {
@@ -587,7 +596,9 @@ class HaPanelApp extends LitElement {
       restoreAppRoute(appWindow, ingressUrl, allowed);
     }
     // The frame may not show what the address asked for
+    const link = mainWindow.location.href;
     this._mirrorAppRoute();
+    this._replacedLink = route && [link, mainWindow.location.href];
   }
 
   private _handleAppNavigation = (ev: NavigationCurrentEntryChangeEvent) => {
@@ -699,7 +710,14 @@ class HaPanelApp extends LitElement {
 
       case "home-assistant/subscribe-properties":
         this._iframeSubscribeUpdates = true;
-        this._appHandlesRoute ||= !!this._readFrameRoute();
+        if (!this._appHandlesRoute && this._readFrameRoute()) {
+          this._appHandlesRoute = true;
+          // An app can only subscribe once it runs. It gets the linked page
+          // in its route, so the address keeps the link too.
+          if (this._replacedLink?.[1] === mainWindow.location.href) {
+            replaceCurrentUrl(this._replacedLink[0]);
+          }
+        }
         // An addon can opt out of the container padding and take care of the
         // safe area itself; we then forward the inset values below.
         this._handleSafeArea = !!data.handleSafeArea;
