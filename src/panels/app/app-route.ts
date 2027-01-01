@@ -34,8 +34,9 @@ export const readAppRoute = (
   const folder = appFolder(ingressUrl);
   return location.pathname.startsWith(folder)
     ? sanitizeAppRoute({
+        // An app can add its own slash below a folder, as Frigate's ends in one
         path: pathRouting
-          ? `/${location.pathname.substring(folder.length)}`
+          ? `/${location.pathname.substring(folder.length).replace(/^\/+/, "")}`
           : "",
         hash: location.hash,
       })
@@ -74,7 +75,9 @@ export const restoreAppRoute = (
     );
     appWindow.dispatchEvent(
       new (appWindow as typeof window).PopStateEvent("popstate", {
-        state: history.state,
+        // Vue Router keeps its page in the state, and reads the address only
+        // without one
+        state: history.state?.current === undefined ? history.state : null,
       })
     );
   }

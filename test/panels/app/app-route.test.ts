@@ -62,6 +62,16 @@ describe("readAppRoute", () => {
     }
   );
 
+  it("reads a page the app put below its own slash", () => {
+    expect(
+      readAppRoute(
+        { pathname: `${INGRESS}/review`, hash: "" },
+        `${INGRESS}/`,
+        true
+      )?.path
+    ).toBe("/review");
+  });
+
   it("ignores a page outside the app", () => {
     expect(
       readAppRoute({ pathname: "/config", hash: "" }, INGRESS, true)
@@ -88,12 +98,31 @@ describe("routeToRestore", () => {
 });
 
 describe("restoreAppRoute", () => {
-  const appWindow = () => ({
-    history: { state: null, replaceState: vi.fn() },
+  const appWindow = (state: unknown = null) => ({
+    history: { state, replaceState: vi.fn() },
     location: { pathname: INGRESS, search: "", replace: vi.fn() },
     dispatchEvent: vi.fn(),
     // Node has no PopStateEvent
-    PopStateEvent: Event,
+    PopStateEvent: class extends Event {
+      state: unknown;
+
+      constructor(type: string, init: { state: unknown }) {
+        super(type);
+        this.state = init.state;
+      }
+    },
+  });
+
+  it.each([
+    [{ idx: 0 }, { idx: 0 }],
+    [{ current: "/", position: 1 }, null],
+  ])("tells the app's router with state %o", (state, expected) => {
+    const app = appWindow(state);
+    restoreAppRoute(app as unknown as Window, INGRESS, {
+      path: "/review",
+      hash: "",
+    });
+    expect(app.dispatchEvent.mock.calls[0][0].state).toEqual(expected);
   });
 
   it("takes the app's own router to the page", () => {
